@@ -89,7 +89,7 @@ import {
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number(process.env['PORT']) || 3000;
 const TMP_UPLOAD_DIR = path.join(os.tmpdir(), 'visionai-uploads');
 fs.mkdirSync(TMP_UPLOAD_DIR, { recursive: true });
 
