@@ -1,0 +1,6 @@
+{
+  "name": "VISIONAI",
+  "description": "Futuristic AI Video Generation Studio for creating 10-second videos from text, images, stories, talking avatars, AI voices, and video translation in English and Urdu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
