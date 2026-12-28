@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -41,7 +42,9 @@ export interface CreationRecord {
   createdAt: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env['VERCEL']
+  ? path.join(os.tmpdir(), 'visionai-data')
+  : path.resolve(process.cwd(), 'data');
 export const MEDIA_DIR = path.resolve(DATA_DIR, 'media');
 const DB_FILE = path.resolve(DATA_DIR, 'creations.json');
 

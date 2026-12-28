@@ -7,7 +7,6 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { createServer as createViteServer } from 'vite';
 import {
   addCreation,
   createMediaFilename,
@@ -351,7 +350,39 @@ async function synthesizeNarrationForVideo(params: {
   };
 }
 
-async function startServer(): Promise<void> {
+const IS_VERCEL = Boolean(process.env['VERCEL']);
+
+async function dispatchJob(
+  res: express.Response,
+  job: ReturnType<typeof createJob>,
+  runner: () => Promise<void>
+): Promise<void> {
+  if (!IS_VERCEL) {
+    res.status(202).json({
+      jobId: job.id,
+      status: job.status,
+      stage: job.stage,
+    });
+    void runner();
+    return;
+  }
+
+  await runner();
+  const finalJob = getJob(job.id);
+  if (finalJob?.status === 'completed' && finalJob.creation) {
+    res.status(200).json({ creation: finalJob.creation });
+    return;
+  }
+  const status =
+    finalJob?.isQuotaError ? 429 : 500;
+  res.status(status).json({
+    error: finalJob?.error || 'Generation failed on serverless runtime.',
+    spaceUrl: finalJob?.spaceUrl,
+    isQuotaError: finalJob?.isQuotaError,
+  });
+}
+
+export async function createApp(): Promise<express.Express> {
   await ensureStorageReady();
 
   const app = express();
@@ -955,13 +986,7 @@ async function startServer(): Promise<void> {
       initialStage: 'Analyzing English / Urdu prompt...',
     });
 
-    res.status(202).json({
-      jobId: job.id,
-      status: job.status,
-      stage: job.stage,
-    });
-
-    void (async () => {
+    await dispatchJob(res, job, async () => {
       const tmpFiles: string[] = [];
       let outPath: string | null = null;
       try {
@@ -1087,7 +1112,7 @@ async function startServer(): Promise<void> {
       } finally {
         await cleanupFiles(tmpFiles);
       }
-    })();
+    });
   });
 
   // 2. Image to Video (ZeroGPU Wan 2.2 14B / LTX-Video I2V — honest duration)
@@ -1133,13 +1158,7 @@ async function startServer(): Promise<void> {
         initialStage: 'Preparing image animation prompt...',
       });
 
-      res.status(202).json({
-        jobId: job.id,
-        status: job.status,
-        stage: job.stage,
-      });
-
-      void (async () => {
+      await dispatchJob(res, job, async () => {
         const tmpFiles: string[] = [uploadedPath];
         let outPath: string | null = null;
         try {
@@ -1255,7 +1274,7 @@ async function startServer(): Promise<void> {
         } finally {
           await cleanupFiles(tmpFiles);
         }
-      })();
+      });
     }
   );
 
@@ -1305,13 +1324,7 @@ async function startServer(): Promise<void> {
         initialStage: 'Synthesizing spoken avatar audio...',
       });
 
-      res.status(202).json({
-        jobId: job.id,
-        status: job.status,
-        stage: job.stage,
-      });
-
-      void (async () => {
+      await dispatchJob(res, job, async () => {
         const tmpFiles: string[] = uploadedPath ? [uploadedPath] : [];
         let outPath: string | null = null;
         try {
@@ -1418,12 +1431,12 @@ async function startServer(): Promise<void> {
         } finally {
           await cleanupFiles(tmpFiles);
         }
-      })();
+      });
     }
   );
 
   // 4. AI Voice Generator & Urdu Voiceover (Exact 10-Second Gemini Free Audio)
-  app.post('/api/generate/voice', resolveAuthOrGuest, (req, res) => {
+  app.post('/api/generate/voice', resolveAuthOrGuest, async (req, res) => {
     const authUser = (req as AuthenticatedRequest).authUser!;
     const text = String(req.body?.text ?? '').trim();
     if (!text) {
@@ -1446,13 +1459,7 @@ async function startServer(): Promise<void> {
       initialStage: 'Preparing 10-second voice script...',
     });
 
-    res.status(202).json({
-      jobId: job.id,
-      status: job.status,
-      stage: job.stage,
-    });
-
-    void (async () => {
+    await dispatchJob(res, job, async () => {
       const tmpFiles: string[] = [];
       let outPath: string | null = null;
       try {
@@ -1510,7 +1517,7 @@ async function startServer(): Promise<void> {
       } finally {
         await cleanupFiles(tmpFiles);
       }
-    })();
+    });
   });
 
   // 5. Video Translator (Exact 10-Second Gemini Free Pipeline)
@@ -1565,13 +1572,7 @@ async function startServer(): Promise<void> {
         initialStage: 'Extracting & transcribing spoken dialogue...',
       });
 
-      res.status(202).json({
-        jobId: job.id,
-        status: job.status,
-        stage: job.stage,
-      });
-
-      void (async () => {
+      await dispatchJob(res, job, async () => {
         const tmpFiles: string[] = [uploadedPath];
         let outPath: string | null = null;
         try {
@@ -1654,7 +1655,7 @@ async function startServer(): Promise<void> {
         } finally {
           await cleanupFiles(tmpFiles);
         }
-      })();
+      });
     }
   );
 
@@ -1687,13 +1688,7 @@ async function startServer(): Promise<void> {
       initialStage: 'Building story script & scene plan...',
     });
 
-    res.status(202).json({
-      jobId: job.id,
-      status: job.status,
-      stage: job.stage,
-    });
-
-    void (async () => {
+    await dispatchJob(res, job, async () => {
       const tmpFiles: string[] = [];
       let outPath: string | null = null;
       try {
@@ -1795,7 +1790,7 @@ async function startServer(): Promise<void> {
       } finally {
         await cleanupFiles(tmpFiles);
       }
-    })();
+    });
   });
 
   // 7. Text to Image (ZeroGPU FLUX.1-schnell / Z-Image-Turbo)
@@ -1819,13 +1814,7 @@ async function startServer(): Promise<void> {
       initialStage: 'Analyzing prompt & visual composition...',
     });
 
-    res.status(202).json({
-      jobId: job.id,
-      status: job.status,
-      stage: job.stage,
-    });
-
-    void (async () => {
+    await dispatchJob(res, job, async () => {
       const tmpFiles: string[] = [];
       let outPath: string | null = null;
       try {
@@ -1892,7 +1881,7 @@ async function startServer(): Promise<void> {
       } finally {
         await cleanupFiles(tmpFiles);
       }
-    })();
+    });
   });
 
   // 8. Quota-Free Voiced Motion Video Reel (Smooth Ken-Burns MP4 + Real Gemini Voiceover, No ZeroGPU Limit)
@@ -1941,13 +1930,7 @@ async function startServer(): Promise<void> {
         initialStage: 'Preparing voiced motion script (No GPU Limit)...',
       });
 
-      res.status(202).json({
-        jobId: job.id,
-        status: job.status,
-        stage: job.stage,
-      });
-
-      void (async () => {
+      await dispatchJob(res, job, async () => {
         const tmpFiles: string[] = uploadedPath ? [uploadedPath] : [];
         let outPath: string | null = null;
         try {
@@ -2026,7 +2009,7 @@ async function startServer(): Promise<void> {
         } finally {
           await cleanupFiles(tmpFiles);
         }
-      })();
+      });
     }
   );
 
@@ -2055,27 +2038,36 @@ async function startServer(): Promise<void> {
   // Serve curated showcase sample videos with proper MIME types and byte-range seeking
   app.use('/showcase', express.static(path.resolve(process.cwd(), 'public/showcase')));
 
-  // Vite dev middleware or production static build
-  if (process.env['NODE_ENV'] !== 'production') {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get(/.*/, (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+  // Vite dev middleware or production static build (skipped on Vercel serverless where CDN serves dist/)
+  if (!IS_VERCEL) {
+    if (process.env['NODE_ENV'] !== 'production') {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distDir = path.resolve(process.cwd(), 'dist');
+      app.use(express.static(distDir));
+      app.get(/.*/, (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`VISIONAI server running on http://localhost:${PORT}`);
-  });
+  return app;
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start VISIONAI server:', err);
-  process.exit(1);
-});
+if (!IS_VERCEL) {
+  createApp()
+    .then((app) => {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`VISIONAI server running on http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start VISIONAI server:', err);
+      process.exit(1);
+    });
+}

@@ -1,9 +1,12 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 export const DAILY_VIDEO_LIMIT = 4;
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env['VERCEL']
+  ? path.join(os.tmpdir(), 'visionai-data')
+  : path.resolve(process.cwd(), 'data');
 const QUOTA_FILE = path.resolve(DATA_DIR, 'daily_quota.json');
 
 interface DailyQuotaStore {
