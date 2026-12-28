@@ -260,9 +260,12 @@ async function callGradioQueue(params: {
   }
 
   const controller = new AbortController();
+  const isVercel = Boolean(process.env['VERCEL']);
+  const requestedTimeout = params.timeoutMs ?? 240_000;
+  const effectiveTimeout = isVercel ? Math.min(requestedTimeout, 45_000) : requestedTimeout;
   const timeout = setTimeout(
     () => controller.abort(),
-    params.timeoutMs ?? 240_000
+    effectiveTimeout
   );
 
   try {

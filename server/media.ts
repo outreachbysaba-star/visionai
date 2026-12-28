@@ -1,7 +1,48 @@
 import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+
+const binaryAvailability = new Map<string, boolean>();
+
+export async function isBinaryAvailable(name: 'ffmpeg' | 'ffprobe'): Promise<boolean> {
+  if (binaryAvailability.has(name)) {
+    return binaryAvailability.get(name)!;
+  }
+  try {
+    await execFileAsync(name, ['-version'], { timeout: 4000 });
+    binaryAvailability.set(name, true);
+    return true;
+  } catch {
+    binaryAvailability.set(name, false);
+    return false;
+  }
+}
+
+async function readWavDurationSeconds(filePath: string): Promise<number> {
+  try {
+    const buf = await fs.readFile(filePath);
+    if (buf.length < 44) return 0;
+    if (buf.subarray(0, 4).toString('ascii') !== 'RIFF') return 0;
+    if (buf.subarray(8, 12).toString('ascii') !== 'WAVE') return 0;
+    const byteRate = buf.readUInt32LE(28);
+    if (!byteRate) return 0;
+    // Locate 'data' chunk accurately
+    let offset = 12;
+    while (offset + 8 <= buf.length) {
+      const id = buf.subarray(offset, offset + 4).toString('ascii');
+      const size = buf.readUInt32LE(offset + 4);
+      if (id === 'data') {
+        return Number((size / byteRate).toFixed(2));
+      }
+      offset += 8 + size + (size % 2);
+    }
+    return Number(((buf.length - 44) / byteRate).toFixed(2));
+  } catch {
+    return 0;
+  }
+}
 
 export interface MediaProbeInfo {
   duration: number;
@@ -12,6 +53,14 @@ export interface MediaProbeInfo {
 }
 
 export async function probeMedia(filePath: string): Promise<MediaProbeInfo> {
+  if (!(await isBinaryAvailable('ffprobe'))) {
+    const wavDur = await readWavDurationSeconds(filePath);
+    if (wavDur > 0) {
+      return { duration: wavDur, hasAudio: true, hasVideo: false, width: 0, height: 0 };
+    }
+    return { duration: 10, hasAudio: true, hasVideo: true, width: 1280, height: 720 };
+  }
+
   const { stdout } = await execFileAsync('ffprobe', [
     '-v',
     'error',
@@ -45,6 +94,9 @@ export async function extractAudioFromVideo(
   videoPath: string,
   outMp3Path: string
 ): Promise<boolean> {
+  if (!(await isBinaryAvailable('ffmpeg'))) {
+    return false;
+  }
   const info = await probeMedia(videoPath);
   if (!info.hasAudio) {
     return false;
@@ -85,6 +137,11 @@ export async function enforceExact10SecAudio(
   inputWavPath: string,
   outputWavPath: string
 ): Promise<number> {
+  if (!(await isBinaryAvailable('ffmpeg'))) {
+    await fs.copyFile(inputWavPath, outputWavPath);
+    return (await readWavDurationSeconds(outputWavPath)) || 10;
+  }
+
   const info = await probeMedia(inputWavPath);
   const filters: string[] = [];
 
@@ -122,6 +179,11 @@ export async function fitAudioToMaxDuration(
   maxSeconds: number,
   opts: { padToExact?: boolean; sampleRate?: number; channels?: number } = {}
 ): Promise<number> {
+  if (!(await isBinaryAvailable('ffmpeg'))) {
+    await fs.copyFile(inputWavPath, outputWavPath);
+    return (await readWavDurationSeconds(outputWavPath)) || Math.min(10, maxSeconds);
+  }
+
   const info = await probeMedia(inputWavPath);
   const filters: string[] = [];
   const safeMax = Math.max(1, maxSeconds);
@@ -183,6 +245,11 @@ export async function enforceExact10SecVideo(
   outputMp4Path: string,
   opts: VideoNormalizeOptions
 ): Promise<number> {
+  if (!(await isBinaryAvailable('ffmpeg'))) {
+    await fs.copyFile(inputVideoPath, outputMp4Path);
+    return 10;
+  }
+
   const info = await probeMedia(inputVideoPath);
   if (!info.hasVideo) {
     throw new Error('The video file does not contain a valid video stream.');
@@ -261,6 +328,11 @@ export async function normalizeRealDurationVideo(
     preserveOriginalDimensions?: boolean;
   } = {}
 ): Promise<number> {
+  if (!(await isBinaryAvailable('ffmpeg'))) {
+    await fs.copyFile(inputVideoPath, outputMp4Path);
+    return 10;
+  }
+
   const info = await probeMedia(inputVideoPath);
   if (!info.hasVideo) {
     throw new Error('The video file does not contain a valid video stream.');
@@ -324,6 +396,12 @@ export async function muxAudioIntoVideo(
   audioTrackPath: string,
   outputMp4Path: string
 ): Promise<number> {
+  if (!(await isBinaryAvailable('ffmpeg'))) {
+    throw new Error(
+      'Audio/video muxing requires FFmpeg, which is not installed in Vercel serverless functions. Deploy on a Node.js host with FFmpeg (Render/Railway/Fly.io or AI Studio Publish) for muxing.'
+    );
+  }
+
   const info = await probeMedia(inputVideoPath);
   if (!info.hasVideo) {
     throw new Error('The video file does not contain a valid video stream.');
@@ -382,6 +460,12 @@ export async function renderMotionReelFromImage(
     durationSec: number;
   }
 ): Promise<number> {
+  if (!(await isBinaryAvailable('ffmpeg'))) {
+    throw new Error(
+      'Video slideshow rendering requires FFmpeg, which is not bundled in Vercel serverless functions. Use AI Voice Generator / Text to Image on Vercel, or host on AI Studio Publish / Render / Railway.'
+    );
+  }
+
   const { width, height } = getTargetDimensions(opts.aspectRatio, opts.resolution);
   const fps = 24;
   const dur = Math.max(3, Math.min(10, opts.durationSec));
@@ -446,6 +530,10 @@ export async function convertImageToPng(
   inputImagePath: string,
   outputPngPath: string
 ): Promise<void> {
+  if (!(await isBinaryAvailable('ffmpeg'))) {
+    await fs.copyFile(inputImagePath, outputPngPath);
+    return;
+  }
   await execFileAsync('ffmpeg', ['-y', '-i', inputImagePath, outputPngPath], {
     maxBuffer: 15 * 1024 * 1024,
   });

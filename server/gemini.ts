@@ -3,10 +3,10 @@ import fs from 'node:fs/promises';
 import type { SubtitleCue } from './storage.ts';
 
 function getApiKey(): string {
-  const key = process.env.GEMINI_API_KEY;
+  const key = (process.env.GEMINI_API_KEY || '').trim();
   if (!key || key === 'MY_GEMINI_API_KEY') {
     throw new Error(
-      'Gemini API key is not configured yet. Please select or add your GEMINI_API_KEY in Settings > Secrets.'
+      'Gemini API key is not configured yet. Please add GEMINI_API_KEY in your environment variables (Vercel Project Settings > Environment Variables or AI Studio Secrets).'
     );
   }
   return key;

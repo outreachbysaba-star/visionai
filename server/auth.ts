@@ -2,8 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type express from 'express';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 
 export interface AuthenticatedUser {
   uid: string;
@@ -27,11 +25,35 @@ function loadFirebaseProjectId(): string {
   return process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || '';
 }
 
-const firebaseProjectId = loadFirebaseProjectId();
-const adminApp = getApps().length
-  ? getApp()
-  : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
-const adminAuth = getAuth(adminApp);
+type AdminAuthInstance = {
+  verifyIdToken: (token: string) => Promise<{
+    uid?: string;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+  }>;
+};
+
+let cachedAdminAuth: AdminAuthInstance | null | undefined;
+
+async function getAdminAuthLazy(): Promise<AdminAuthInstance | null> {
+  if (cachedAdminAuth !== undefined) return cachedAdminAuth;
+  try {
+    const [{ getApp, getApps, initializeApp }, { getAuth }] = await Promise.all([
+      import('firebase-admin/app'),
+      import('firebase-admin/auth'),
+    ]);
+    const firebaseProjectId = loadFirebaseProjectId();
+    const adminApp = getApps().length
+      ? getApp()
+      : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
+    cachedAdminAuth = getAuth(adminApp) as unknown as AdminAuthInstance;
+  } catch (err) {
+    console.warn('[VISIONAI] firebase-admin unavailable, using guest sessions:', err);
+    cachedAdminAuth = null;
+  }
+  return cachedAdminAuth;
+}
 
 const MEDIA_SIGNING_SECRET =
   process.env.MEDIA_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
@@ -46,6 +68,9 @@ export async function verifyBearerIdToken(
   }
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) return null;
+
+  const adminAuth = await getAdminAuthLazy();
+  if (!adminAuth) return null;
 
   const decoded = await adminAuth.verifyIdToken(token);
   if (!decoded.uid) return null;

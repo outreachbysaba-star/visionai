@@ -91,7 +91,11 @@ dotenv.config();
 
 const PORT = Number(process.env['PORT']) || 3000;
 const TMP_UPLOAD_DIR = path.join(os.tmpdir(), 'visionai-uploads');
-fs.mkdirSync(TMP_UPLOAD_DIR, { recursive: true });
+try {
+  fs.mkdirSync(TMP_UPLOAD_DIR, { recursive: true });
+} catch {
+  // Handled lazily by multer / route handlers
+}
 
 const ALLOWED_IMAGE_MIME = new Set([
   'image/jpeg',
@@ -233,6 +237,23 @@ function parseRequestedDuration(val: unknown): number {
 }
 
 function withSignedMediaUrl(record: CreationRecord, uid: string): CreationRecord {
+  if (IS_VERCEL && (record.mediaKind === 'audio' || record.mediaKind === 'image')) {
+    try {
+      const safePath = resolveSafeMediaPath(record.filename);
+      if (safePath && fs.existsSync(safePath)) {
+        const stat = fs.statSync(safePath);
+        if (stat.size > 0 && stat.size <= 3_500_000) {
+          const buf = fs.readFileSync(safePath);
+          return {
+            ...record,
+            mediaUrl: `data:${record.mimeType};base64,${buf.toString('base64')}`,
+          };
+        }
+      }
+    } catch {
+      // Fall back to signed /api/media URL
+    }
+  }
   return {
     ...record,
     mediaUrl: appendMediaTokenUrl(record.filename, uid),
@@ -390,13 +411,21 @@ export async function createApp(): Promise<express.Express> {
   app.use(express.json({ limit: '4mb' }));
   app.use(cookieParser());
 
-  app.get('/api/health', (_req, res) => {
-    const key = process.env['GEMINI_API_KEY'];
+  app.get('/api/health', async (_req, res) => {
+    const key = (process.env['GEMINI_API_KEY'] || '').trim();
+    const { isBinaryAvailable } = await import('./server/media.ts');
+    const [ffmpegAvailable, ffprobeAvailable] = await Promise.all([
+      isBinaryAvailable('ffmpeg'),
+      isBinaryAvailable('ffprobe'),
+    ]);
     res.json({
       ok: true,
       aiConfigured: Boolean(key && key !== 'MY_GEMINI_API_KEY'),
       hfOAuthConfigured: isHfOAuthConfigured(),
       hfServerTokenConfigured: Boolean((process.env['HF_TOKEN'] || '').trim()),
+      serverless: IS_VERCEL,
+      ffmpegAvailable,
+      ffprobeAvailable,
     });
   });
 
@@ -2041,7 +2070,8 @@ export async function createApp(): Promise<express.Express> {
   // Vite dev middleware or production static build (skipped on Vercel serverless where CDN serves dist/)
   if (!IS_VERCEL) {
     if (process.env['NODE_ENV'] !== 'production') {
-      const { createServer: createViteServer } = await import('vite');
+      const vitePkg = 'vite';
+      const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
       const vite = await createViteServer({
         server: { middlewareMode: true },
         appType: 'spa',
