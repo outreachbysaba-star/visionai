@@ -1398,13 +1398,38 @@ export async function createApp(): Promise<express.Express> {
           tmpFiles.push(exact10WavTmp);
           await enforceExact10SecAudio(rawWavTmp, exact10WavTmp);
 
+          const lowerExpr = expression.toLowerCase();
+          const toneDirection =
+            lowerExpr.includes('enthusiastic') || lowerExpr.includes('smiling')
+              ? 'bright, energetic warmth with genuine smiling eyes, expressive eyebrow arches, and upbeat facial reactions'
+              : lowerExpr.includes('calm') || lowerExpr.includes('storyteller')
+                ? 'serene, thoughtful emotion with softened gaze, reflective micro-expressions, and calm pauses'
+                : lowerExpr.includes('news') || lowerExpr.includes('serious')
+                  ? 'composed, authoritative focus with steady eye contact, crisp brow emphasis, and poised facial cues'
+                  : 'warm, approachable presence with gentle smiles, soft eyebrow lifts, and reassuring facial reactions';
+          const gestureDirection =
+            lowerExpr.includes('enthusiastic') || lowerExpr.includes('smiling')
+              ? 'lively, natural hand gestures synchronized to vocal peaks with engaging forward leans'
+              : lowerExpr.includes('calm') || lowerExpr.includes('storyteller')
+                ? 'slow, graceful hand movements and poised posture matching a gentle storytelling pace'
+                : lowerExpr.includes('news') || lowerExpr.includes('serious')
+                  ? 'measured, subtle hand gestures conveying credibility and clarity'
+                  : 'subtle, open-palm hand gestures that rise naturally on key spoken phrases';
+
+          const avatarMotionPrompt = [
+            `Photorealistic cinematic video of the exact person from the reference portrait speaking naturally to camera with accurate, fluid lip-sync and a ${expression} tone.`,
+            `Natural human movement throughout: ${gestureDirection}, realistic eye blinking with subtle gaze shifts, gentle relaxed breathing, subtle shoulder movement, and fluid head tilts and nods matching the cadence of the voiceover.`,
+            `Expressive facial performance showing ${toneDirection}, reacting emotionally to the spoken words.`,
+            'Smooth, subtle cinematic camera micro-motion with gentle breathing drift, crisp natural lighting, and consistent facial identity—avoid any stiff, frozen, or static pose.',
+          ].join(' ');
+
           const zg = await generateTalkingAvatarWithZeroGpu({
             imageBuffer: imgBytes,
             imageFilename,
             imageMimeType: imageMime,
             audioBuffer: fittedAudioBytes,
             audioFilename: 'avatar_speech.wav',
-            expressionPrompt: `A realistic video of a person speaking clearly with natural lip-sync and ${expression} expression.`,
+            expressionPrompt: avatarMotionPrompt,
             hfToken: hfUserToken,
             onProgress: (stage) => updateJobStage(job.id, stage),
           });

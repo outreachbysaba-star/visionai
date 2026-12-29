@@ -769,7 +769,7 @@ export async function generateTalkingAvatarWithZeroGpu(params: {
       host,
       spaceUrl,
       apiName: '/generate_motion',
-      data: [imgRef, audioRef, 'None', 1.2],
+      data: [imgRef, audioRef, 'None', 1.35],
       hfToken: params.hfToken,
       onProgress: params.onProgress,
       timeoutMs: 240_000,
