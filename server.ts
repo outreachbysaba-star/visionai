@@ -29,6 +29,7 @@ import {
   enforceExact10SecAudio,
   enforceExact10SecVideo,
   extractAudioFromVideo,
+  extractBestFrameFromVideo,
   fitAudioToMaxDuration,
   muxAudioIntoVideo,
   normalizeRealDurationVideo,
@@ -52,6 +53,7 @@ import {
   generateImageWithZeroGpu,
   generateTalkingAvatarWithZeroGpu,
   generateTextToVideoWithZeroGpu,
+  type ModaEmotion,
 } from './server/zerogpu.ts';
 import {
   completeJob,
@@ -237,12 +239,14 @@ function parseRequestedDuration(val: unknown): number {
 }
 
 function withSignedMediaUrl(record: CreationRecord, uid: string): CreationRecord {
-  if (IS_VERCEL && (record.mediaKind === 'audio' || record.mediaKind === 'image')) {
+  if (IS_VERCEL) {
     try {
       const safePath = resolveSafeMediaPath(record.filename);
       if (safePath && fs.existsSync(safePath)) {
         const stat = fs.statSync(safePath);
-        if (stat.size > 0 && stat.size <= 3_500_000) {
+        // Stay safely inside Vercel's 4.5 MB JSON response limit after base64 expansion (~1.33x)
+        const maxBytes = record.mediaKind === 'video' ? 3_000_000 : 3_200_000;
+        if (stat.size > 0 && stat.size <= maxBytes) {
           const buf = fs.readFileSync(safePath);
           return {
             ...record,
@@ -1399,41 +1403,125 @@ export async function createApp(): Promise<express.Express> {
           await enforceExact10SecAudio(rawWavTmp, exact10WavTmp);
 
           const lowerExpr = expression.toLowerCase();
-          const toneDirection =
-            lowerExpr.includes('enthusiastic') || lowerExpr.includes('smiling')
-              ? 'bright, energetic warmth with genuine smiling eyes, expressive eyebrow arches, and upbeat facial reactions'
-              : lowerExpr.includes('calm') || lowerExpr.includes('storyteller')
-                ? 'serene, thoughtful emotion with softened gaze, reflective micro-expressions, and calm pauses'
-                : lowerExpr.includes('news') || lowerExpr.includes('serious')
-                  ? 'composed, authoritative focus with steady eye contact, crisp brow emphasis, and poised facial cues'
-                  : 'warm, approachable presence with gentle smiles, soft eyebrow lifts, and reassuring facial reactions';
-          const gestureDirection =
-            lowerExpr.includes('enthusiastic') || lowerExpr.includes('smiling')
-              ? 'lively, natural hand gestures synchronized to vocal peaks with engaging forward leans'
-              : lowerExpr.includes('calm') || lowerExpr.includes('storyteller')
-                ? 'slow, graceful hand movements and poised posture matching a gentle storytelling pace'
-                : lowerExpr.includes('news') || lowerExpr.includes('serious')
-                  ? 'measured, subtle hand gestures conveying credibility and clarity'
-                  : 'subtle, open-palm hand gestures that rise naturally on key spoken phrases';
+          const isEnthusiastic =
+            lowerExpr.includes('enthusiastic') || lowerExpr.includes('smiling');
+          const isCalm =
+            lowerExpr.includes('calm') || lowerExpr.includes('storyteller');
+          const isNewsOrExecutive =
+            lowerExpr.includes('executive') ||
+            lowerExpr.includes('authoritative') ||
+            lowerExpr.includes('mature') ||
+            lowerExpr.includes('news') ||
+            lowerExpr.includes('serious') ||
+            lowerExpr.includes('corporate');
 
+          const demeanorDirection = isEnthusiastic
+            ? 'confident, engaging warmth with poised positivity and controlled, natural expressions—never giggling or overacting'
+            : isCalm
+              ? 'mature, serene, composed documentary host demeanor with thoughtful gaze, reflective micro-expressions, and calm poise—avoid excessive smiling or shy expressions'
+              : 'mature, composed, serious, and authoritative demeanor like a seasoned news anchor or executive corporate host—avoid excessive smiling, giggling, or shy expressions';
+
+          const gestureDirection = isEnthusiastic
+            ? 'balanced, confident hand gestures synchronized to key spoken phrases with upright posture'
+            : isCalm
+              ? 'slow, measured, graceful hand movements and poised posture matching a calm storytelling pace'
+              : 'measured, natural, authoritative hand gestures near chest level while explaining, with relaxed confident posture';
+
+          const baseVideoPrompt = [
+            `Photorealistic broadcast-studio video of the exact person from the reference portrait presenting directly to camera with a ${expression} presence.`,
+            `Demeanor: ${demeanorDirection}.`,
+            `Natural human movement: ${gestureDirection}, steady direct eye contact with the camera, realistic eye blinking, gentle head nods, and subtle relaxed shoulder movement.`,
+            'Realistic studio key lighting, crisp natural depth of field, and consistent mature facial identity—never stiff, static, shy, or overly smiling.',
+          ].join(' ');
+
+          const modaEmotion: ModaEmotion = isEnthusiastic ? 'Happiness' : 'Neutral';
+          const modaCfgScale = isNewsOrExecutive ? 1.28 : isCalm ? 1.25 : 1.32;
+
+          let avatarInputBuffer = imgBytes;
+          let avatarInputFilename = imageFilename;
+          let avatarInputMime = imageMime;
+          let usedStage1BaseVideo = false;
+          let stage1BaseVideoPath: string | null = null;
+
+          // Stage 1: Generate a natural moving base video first (Image-to-Video) on persistent Node hosts.
+          // Safe fallback: if Stage 1 fails, times out, or runs inside Vercel's 60s window, use the original portrait image directly.
+          if (!IS_VERCEL) {
+            try {
+              updateJobStage(
+                job.id,
+                'Stage 1/2: Animating mature presenter base video (Image-to-Video)...'
+              );
+              const baseVideo = await generateImageToVideoWithZeroGpu({
+                imageBuffer: imgBytes,
+                imageFilename,
+                imageMimeType: imageMime,
+                prompt: baseVideoPrompt,
+                aspectRatio,
+                requestedDurationSec: 5.0,
+                hfToken: hfUserToken,
+                timeoutMs: 90_000,
+                onProgress: (stage) => updateJobStage(job.id, `Stage 1/2: ${stage}`),
+              });
+              stage1BaseVideoPath = path.join(
+                TMP_UPLOAD_DIR,
+                `avatar_base_${crypto.randomUUID()}.mp4`
+              );
+              tmpFiles.push(stage1BaseVideoPath);
+              await fsp.writeFile(stage1BaseVideoPath, baseVideo.buffer);
+
+              // MoDA's live API accepts a Source Image (not an MP4 video), so extract the sharpest mid-motion keyframe.
+              const keyframePath = path.join(
+                TMP_UPLOAD_DIR,
+                `avatar_kf_${crypto.randomUUID()}.jpg`
+              );
+              tmpFiles.push(keyframePath);
+              const extracted = await extractBestFrameFromVideo(
+                stage1BaseVideoPath,
+                keyframePath,
+                1.5
+              );
+              if (extracted) {
+                avatarInputBuffer = await fsp.readFile(keyframePath);
+                avatarInputFilename = 'presenter_keyframe.jpg';
+                avatarInputMime = 'image/jpeg';
+                usedStage1BaseVideo = true;
+              }
+            } catch (stage1Err) {
+              if (stage1Err instanceof ZeroGpuError && stage1Err.isQuotaError) {
+                throw stage1Err;
+              }
+              console.warn(
+                '[VISIONAI] Talking Avatar Stage 1 base video failed/timed out, falling back safely to portrait image:',
+                stage1Err
+              );
+              updateJobStage(
+                job.id,
+                'Stage 2/2: Base video unavailable — falling back to portrait lip-sync...'
+              );
+            }
+          }
+
+          updateJobStage(job.id, 'Stage 2/2: Applying lip-sync (MoDA) with composed host tone...');
           const avatarMotionPrompt = [
-            `Photorealistic cinematic video of the exact person from the reference portrait speaking naturally to camera with accurate, fluid lip-sync and a ${expression} tone.`,
-            `Natural human movement throughout: ${gestureDirection}, realistic eye blinking with subtle gaze shifts, gentle relaxed breathing, subtle shoulder movement, and fluid head tilts and nods matching the cadence of the voiceover.`,
-            `Expressive facial performance showing ${toneDirection}, reacting emotionally to the spoken words.`,
-            'Smooth, subtle cinematic camera micro-motion with gentle breathing drift, crisp natural lighting, and consistent facial identity—avoid any stiff, frozen, or static pose.',
+            baseVideoPrompt,
+            'Synchronize lips accurately to the spoken voiceover with smooth, natural breathing and subtle camera micro-motion.',
           ].join(' ');
 
           const zg = await generateTalkingAvatarWithZeroGpu({
-            imageBuffer: imgBytes,
-            imageFilename,
-            imageMimeType: imageMime,
+            imageBuffer: avatarInputBuffer,
+            imageFilename: avatarInputFilename,
+            imageMimeType: avatarInputMime,
             audioBuffer: fittedAudioBytes,
             audioFilename: 'avatar_speech.wav',
             expressionPrompt: avatarMotionPrompt,
+            emotion: modaEmotion,
+            cfgScale: modaCfgScale,
             hfToken: hfUserToken,
-            onProgress: (stage) => updateJobStage(job.id, stage),
+            onProgress: (stage) => updateJobStage(job.id, `Stage 2/2: ${stage}`),
           });
-          const modelUsed = zg.modelUsed;
+          const modelUsed = usedStage1BaseVideo
+            ? `I2V Keyframe + ${zg.modelUsed}`
+            : zg.modelUsed;
           const rawVidTmp = path.join(TMP_UPLOAD_DIR, `avatar_vid_${crypto.randomUUID()}.mp4`);
           tmpFiles.push(rawVidTmp);
           await fsp.writeFile(rawVidTmp, zg.buffer);

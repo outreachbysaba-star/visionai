@@ -615,6 +615,7 @@ export async function generateImageToVideoWithZeroGpu(params: {
   aspectRatio: '16:9' | '9:16' | '1:1';
   requestedDurationSec?: number;
   hfToken?: string | null;
+  timeoutMs?: number;
   onProgress?: (stage: string) => void;
 }): Promise<{ buffer: Buffer; modelUsed: string; spaceId: string }> {
   let lastError: unknown;
@@ -653,7 +654,7 @@ export async function generateImageToVideoWithZeroGpu(params: {
       ],
       hfToken: params.hfToken,
       onProgress: params.onProgress,
-      timeoutMs: 240_000,
+      timeoutMs: params.timeoutMs ?? 240_000,
     });
 
     const videoUrl = extractFileUrl(outputs[0], host);
@@ -711,7 +712,7 @@ export async function generateImageToVideoWithZeroGpu(params: {
     ],
     hfToken: params.hfToken,
     onProgress: params.onProgress,
-    timeoutMs: 240_000,
+    timeoutMs: params.timeoutMs ?? 240_000,
   });
 
   const videoUrl = extractFileUrl(outputs[0], fallbackHost);
@@ -728,6 +729,29 @@ export async function generateImageToVideoWithZeroGpu(params: {
   };
 }
 
+export type ModaEmotion =
+  | 'Anger'
+  | 'Contempt'
+  | 'Disgust'
+  | 'Fear'
+  | 'Happiness'
+  | 'Neutral'
+  | 'Sadness'
+  | 'Surprise'
+  | 'None';
+
+const VALID_MODA_EMOTIONS = new Set<ModaEmotion>([
+  'Anger',
+  'Contempt',
+  'Disgust',
+  'Fear',
+  'Happiness',
+  'Neutral',
+  'Sadness',
+  'Surprise',
+  'None',
+]);
+
 export async function generateTalkingAvatarWithZeroGpu(params: {
   imageBuffer: Buffer;
   imageFilename: string;
@@ -735,12 +759,21 @@ export async function generateTalkingAvatarWithZeroGpu(params: {
   audioBuffer: Buffer;
   audioFilename: string;
   expressionPrompt: string;
+  emotion?: ModaEmotion;
+  cfgScale?: number;
   hfToken?: string | null;
   onProgress?: (stage: string) => void;
 }): Promise<{ buffer: Buffer; modelUsed: string; spaceId: string }> {
   let lastError: unknown;
+  const safeEmotion: ModaEmotion =
+    params.emotion && VALID_MODA_EMOTIONS.has(params.emotion) ? params.emotion : 'Neutral';
+  const safeCfgScale =
+    typeof params.cfgScale === 'number' && Number.isFinite(params.cfgScale)
+      ? Math.min(3.0, Math.max(1.0, params.cfgScale))
+      : 1.3;
 
   // Primary: multimodalart/MoDA-fast-talking-head (/generate_motion)
+  // NOTE: MoDA accepts a single Source Image + Driving Audio + Emotion + CFG Scale (not an MP4 video).
   try {
     const spaceId = 'multimodalart/MoDA-fast-talking-head';
     const host = 'https://multimodalart-moda-fast-talking-head.hf.space';
@@ -769,7 +802,7 @@ export async function generateTalkingAvatarWithZeroGpu(params: {
       host,
       spaceUrl,
       apiName: '/generate_motion',
-      data: [imgRef, audioRef, 'None', 1.35],
+      data: [imgRef, audioRef, safeEmotion, safeCfgScale],
       hfToken: params.hfToken,
       onProgress: params.onProgress,
       timeoutMs: 240_000,

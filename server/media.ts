@@ -538,3 +538,40 @@ export async function convertImageToPng(
     maxBuffer: 15 * 1024 * 1024,
   });
 }
+
+export async function extractBestFrameFromVideo(
+  inputVideoPath: string,
+  outputJpgPath: string,
+  atSeconds = 1.5
+): Promise<boolean> {
+  if (!(await isBinaryAvailable('ffmpeg'))) {
+    return false;
+  }
+  try {
+    const info = await probeMedia(inputVideoPath);
+    const safeTime =
+      info.duration > 0.6
+        ? Math.min(Math.max(0.4, atSeconds), Math.max(0.4, info.duration * 0.45))
+        : 0.2;
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-ss',
+        safeTime.toFixed(2),
+        '-i',
+        inputVideoPath,
+        '-frames:v',
+        '1',
+        '-q:v',
+        '2',
+        outputJpgPath,
+      ],
+      { maxBuffer: 15 * 1024 * 1024 }
+    );
+    const stat = await fs.stat(outputJpgPath);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}

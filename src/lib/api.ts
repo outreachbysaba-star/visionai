@@ -100,15 +100,43 @@ export async function fetchAuthJson<T>(
 
 export function buildMediaDownloadUrl(mediaUrl: string): string {
   if (!mediaUrl) return '';
+  if (mediaUrl.startsWith('data:') || mediaUrl.startsWith('blob:')) return mediaUrl;
   if (mediaUrl.includes('download=1')) return mediaUrl;
   return `${mediaUrl}${mediaUrl.includes('?') ? '&' : '?'}download=1`;
 }
 
 export function resolveAbsoluteUrl(relativeOrAbs: string): string {
   if (!relativeOrAbs) return '';
-  if (/^https?:\/\//i.test(relativeOrAbs)) return relativeOrAbs;
+  if (
+    /^https?:\/\//i.test(relativeOrAbs) ||
+    relativeOrAbs.startsWith('data:') ||
+    relativeOrAbs.startsWith('blob:')
+  ) {
+    return relativeOrAbs;
+  }
   if (typeof window === 'undefined') return relativeOrAbs;
   return new URL(relativeOrAbs, window.location.origin).toString();
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Invalid media data URL.');
+  }
+  const header = dataUrl.slice(5, commaIdx);
+  const dataPart = dataUrl.slice(commaIdx + 1);
+  const isBase64 = header.endsWith(';base64');
+  const mime = (isBase64 ? header.slice(0, -7) : header) || 'application/octet-stream';
+
+  if (isBase64) {
+    const binary = atob(dataPart);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  }
+  return new Blob([decodeURIComponent(dataPart)], { type: mime });
 }
 
 export async function triggerVerifiedDownload(
@@ -116,6 +144,22 @@ export async function triggerVerifiedDownload(
   filename: string,
   getToken?: () => Promise<string | null>
 ): Promise<void> {
+  if (mediaUrl.startsWith('data:')) {
+    const blob = dataUrlToBlob(mediaUrl);
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
+    anchor.click();
+    setTimeout(() => {
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(objectUrl);
+    }, 1000);
+    return;
+  }
+
   const url = buildMediaDownloadUrl(mediaUrl);
   const headers = new Headers();
   headers.set('X-Guest-Id', getOrCreateGuestId());

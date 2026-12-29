@@ -163,7 +163,9 @@ export function StudioWorkspace({
   );
   const [avatarLanguage, setAvatarLanguage] = useState<LanguageCode>('en');
   const [avatarGender, setAvatarGender] = useState<VoiceGender>('female');
-  const [avatarExpression, setAvatarExpression] = useState('warm and confident presenter');
+  const [avatarExpression, setAvatarExpression] = useState(
+    'mature, composed, and authoritative executive host'
+  );
 
   // 4. Voice Generator state
   const [voiceText, setVoiceText] = useState(
@@ -1251,10 +1253,13 @@ export function StudioWorkspace({
                           onChange={(e) => setAvatarExpression(e.target.value)}
                           className="w-full rounded-lg border border-indigo-400/25 bg-[#06091A] px-3 py-2.5 text-sm text-white"
                         >
+                          <option value="mature, composed, and authoritative executive host">
+                            Executive Host (Mature & Authoritative)
+                          </option>
+                          <option value="serious news broadcast anchor">News Anchor (Serious)</option>
+                          <option value="calm documentary storyteller">Calm Storyteller</option>
                           <option value="warm and confident presenter">Warm Presenter</option>
                           <option value="enthusiastic and smiling">Enthusiastic</option>
-                          <option value="calm documentary storyteller">Calm Storyteller</option>
-                          <option value="serious news broadcast">News Anchor</option>
                         </select>
                       </div>
                     </div>
