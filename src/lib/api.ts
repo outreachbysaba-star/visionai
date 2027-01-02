@@ -118,20 +118,23 @@ export function resolveAbsoluteUrl(relativeOrAbs: string): string {
   return new URL(relativeOrAbs, window.location.origin).toString();
 }
 
-function dataUrlToBlob(dataUrl: string): Blob {
+export function dataUrlToBlob(dataUrl: string): Blob {
   const commaIdx = dataUrl.indexOf(',');
   if (commaIdx === -1) {
     throw new Error('Invalid media data URL.');
   }
   const header = dataUrl.slice(5, commaIdx);
   const dataPart = dataUrl.slice(commaIdx + 1);
-  const isBase64 = header.endsWith(';base64');
-  const mime = (isBase64 ? header.slice(0, -7) : header) || 'application/octet-stream';
+  const isBase64 = /;base64$/i.test(header);
+  const rawMime = isBase64 ? header.slice(0, -7) : header;
+  const mime = rawMime.split(';')[0].trim() || 'application/octet-stream';
 
   if (isBase64) {
-    const binary = atob(dataPart);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
+    const cleaned = dataPart.replace(/\s+/g, '');
+    const binary = atob(cleaned);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
     return new Blob([bytes], { type: mime });
@@ -139,24 +142,155 @@ function dataUrlToBlob(dataUrl: string): Blob {
   return new Blob([decodeURIComponent(dataPart)], { type: mime });
 }
 
+export function ensureDownloadFilename(filename: string, mimeType?: string): string {
+  const safe = (filename || '').trim().replace(/[\\/:*?"<>|]+/g, '_');
+  const mime = (mimeType || '').toLowerCase();
+  if (safe && /\.[a-z0-9]{2,5}$/i.test(safe)) {
+    return safe;
+  }
+  if (mime.includes('video')) return safe ? `${safe}.mp4` : 'visionai-video.mp4';
+  if (mime.includes('audio')) return safe ? `${safe}.wav` : 'visionai-audio.wav';
+  if (mime.includes('image')) return safe ? `${safe}.png` : 'visionai-image.png';
+  return safe || 'visionai-video.mp4';
+}
+
+function clickBlobDownload(url: string, filename: string, shouldRevoke: boolean): void {
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = 'noopener';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  setTimeout(() => {
+    if (anchor.parentNode) {
+      anchor.parentNode.removeChild(anchor);
+    }
+    if (shouldRevoke) {
+      URL.revokeObjectURL(url);
+    }
+  }, 10_000);
+}
+
+function decodeBase64UrlJson<T>(value: string): T {
+  const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const binary = atob(normalized + '='.repeat(padLen));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const text = new TextDecoder('utf-8').decode(bytes);
+  return JSON.parse(text) as T;
+}
+
+/**
+ * Fetches an authenticated generation/creation endpoint that may return either:
+ * 1. Standard JSON (including `{ creation: { mediaUrl: "data:video/mp4;base64,..." } }`), or
+ * 2. A direct binary media stream (`video/mp4`, `audio/wav`, `image/png`) paired with
+ *    an `X-VisionAI-Creation` base64url metadata header when a Vercel serverless file
+ *    exceeds the safe JSON Base64 size cap.
+ */
+export async function fetchCreationResponse<T>(
+  input: RequestInfo | URL,
+  getToken: () => Promise<string | null>,
+  init?: RequestInit
+): Promise<T> {
+  const token = await getToken().catch(() => null);
+  const headers = new Headers(init?.headers ?? {});
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  headers.set('X-Guest-Id', getOrCreateGuestId());
+  headers.set('X-VisionAI-Inline-Stream', '1');
+
+  const response = await fetch(input, {
+    credentials: 'include',
+    ...init,
+    headers,
+  });
+
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const creationHeader = response.headers.get('x-visionai-creation');
+
+  if (
+    response.ok &&
+    creationHeader &&
+    (contentType.startsWith('video/') ||
+      contentType.startsWith('audio/') ||
+      contentType.startsWith('image/'))
+  ) {
+    const meta = decodeBase64UrlJson<Record<string, unknown>>(creationHeader);
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    return {
+      creation: {
+        ...meta,
+        mediaUrl: objectUrl,
+      },
+    } as T;
+  }
+
+  const rawText = await response.text();
+  let parsed: unknown = null;
+  if (rawText) {
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (!response.ok) {
+      const msg =
+        typeof obj.error === 'string' && obj.error.trim()
+          ? obj.error
+          : `Request failed with HTTP ${response.status} ${response.statusText}`.trim();
+      throw new Error(msg);
+    }
+    return parsed as T;
+  }
+
+  const trimmed = rawText.trim();
+  const isHtml =
+    contentType.includes('text/html') ||
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<!DOCTYPE') ||
+    trimmed.startsWith('<html');
+
+  if (isHtml) {
+    throw new Error(
+      `Server returned an HTML page (HTTP ${response.status} ${response.statusText || 'Error'}) instead of JSON. Please verify the studio server is running and try again.`
+    );
+  }
+
+  throw new Error(
+    trimmed
+      ? `Unexpected server response (HTTP ${response.status}): ${trimmed.slice(0, 220)}`
+      : `Empty response from server (HTTP ${response.status} ${response.statusText}).`
+  );
+}
+
 export async function triggerVerifiedDownload(
   mediaUrl: string,
   filename: string,
   getToken?: () => Promise<string | null>
 ): Promise<void> {
+  if (!mediaUrl) {
+    throw new Error('No media file is available to download yet.');
+  }
+
   if (mediaUrl.startsWith('data:')) {
     const blob = dataUrlToBlob(mediaUrl);
     const objectUrl = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = objectUrl;
-    anchor.download = filename;
-    anchor.rel = 'noopener';
-    document.body.appendChild(anchor);
-    anchor.click();
-    setTimeout(() => {
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(objectUrl);
-    }, 1000);
+    clickBlobDownload(objectUrl, ensureDownloadFilename(filename, blob.type), true);
+    return;
+  }
+
+  if (mediaUrl.startsWith('blob:')) {
+    clickBlobDownload(mediaUrl, ensureDownloadFilename(filename), false);
     return;
   }
 
@@ -196,12 +330,5 @@ export async function triggerVerifiedDownload(
 
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = objectUrl;
-  anchor.download = filename;
-  anchor.rel = 'noopener';
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
+  clickBlobDownload(objectUrl, ensureDownloadFilename(filename, blob.type || contentType), true);
 }

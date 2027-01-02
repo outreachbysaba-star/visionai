@@ -35,7 +35,7 @@ import {
   type VoiceGender,
 } from '../types.ts';
 import { MediaPreviewPlayer } from './MediaPreviewPlayer.tsx';
-import { fetchAuthJson } from '../lib/api.ts';
+import { fetchAuthJson, fetchCreationResponse } from '../lib/api.ts';
 
 interface StudioWorkspaceProps {
   activeFeature: FeatureId;
@@ -370,7 +370,7 @@ export function StudioWorkspace({
   };
 
   const submitAndPollJob = async (url: string, init: RequestInit): Promise<CreationRecord> => {
-    const startRes = await fetchAuthJson<{
+    const startRes = await fetchCreationResponse<{
       jobId?: string;
       status?: string;
       stage?: string;

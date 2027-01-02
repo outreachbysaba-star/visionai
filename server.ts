@@ -238,30 +238,128 @@ function parseRequestedDuration(val: unknown): number {
   return Math.min(8, Math.max(2, num));
 }
 
+// Vercel serverless functions cap HTTP response bodies at 4.5 MB (~4,718,592 bytes).
+// Base64 expands binary bytes by ~1.333x, so keep JSON-inlined data URLs <= 3.25 MB raw.
+// Larger files up to 4.45 MB can be streamed directly as raw binary when the client opts in.
+const VERCEL_INLINE_BASE64_MAX_BYTES = 3_250_000;
+const VERCEL_BINARY_STREAM_MAX_BYTES = 4_450_000;
+const VERCEL_LIST_INLINE_BUDGET_BYTES = 3_100_000;
+
 function withSignedMediaUrl(record: CreationRecord, uid: string): CreationRecord {
+  if (record.mediaUrl.startsWith('data:')) {
+    return record;
+  }
   if (IS_VERCEL) {
     try {
       const safePath = resolveSafeMediaPath(record.filename);
       if (safePath && fs.existsSync(safePath)) {
         const stat = fs.statSync(safePath);
-        // Stay safely inside Vercel's 4.5 MB JSON response limit after base64 expansion (~1.33x)
-        const maxBytes = record.mediaKind === 'video' ? 3_000_000 : 3_200_000;
-        if (stat.size > 0 && stat.size <= maxBytes) {
+        if (stat.size > 0 && stat.size <= VERCEL_INLINE_BASE64_MAX_BYTES) {
           const buf = fs.readFileSync(safePath);
+          const cleanMime = (record.mimeType || 'application/octet-stream').split(';')[0].trim();
           return {
             ...record,
-            mediaUrl: `data:${record.mimeType};base64,${buf.toString('base64')}`,
+            mediaUrl: `data:${cleanMime};base64,${buf.toString('base64')}`,
           };
         }
       }
     } catch {
-      // Fall back to signed /api/media URL
+      // Handled by sendCreationResponse on completion endpoints
     }
   }
   return {
     ...record,
     mediaUrl: appendMediaTokenUrl(record.filename, uid),
   };
+}
+
+function withSignedMediaUrlForList(items: CreationRecord[], uid: string): CreationRecord[] {
+  if (!IS_VERCEL) {
+    return items.map((item) => withSignedMediaUrl(item, uid));
+  }
+  let usedRawBytes = 0;
+  return items.map((item) => {
+    if (item.mediaUrl.startsWith('data:')) {
+      return item;
+    }
+    try {
+      const safePath = resolveSafeMediaPath(item.filename);
+      if (safePath && fs.existsSync(safePath)) {
+        const stat = fs.statSync(safePath);
+        if (
+          stat.size > 0 &&
+          stat.size <= VERCEL_INLINE_BASE64_MAX_BYTES &&
+          usedRawBytes + stat.size <= VERCEL_LIST_INLINE_BUDGET_BYTES
+        ) {
+          const buf = fs.readFileSync(safePath);
+          usedRawBytes += stat.size;
+          const cleanMime = (item.mimeType || 'application/octet-stream').split(';')[0].trim();
+          return {
+            ...item,
+            mediaUrl: `data:${cleanMime};base64,${buf.toString('base64')}`,
+          };
+        }
+      }
+    } catch {
+      // Keep fallback reference
+    }
+    return {
+      ...item,
+      mediaUrl: appendMediaTokenUrl(item.filename, uid),
+    };
+  });
+}
+
+function sendCreationResponse(
+  req: express.Request | undefined,
+  res: express.Response,
+  record: CreationRecord,
+  uid: string,
+  statusCode = 200
+): void {
+  const prepared = withSignedMediaUrl(record, uid);
+
+  if (!IS_VERCEL || prepared.mediaUrl.startsWith('data:')) {
+    res.status(statusCode).json({ creation: prepared });
+    return;
+  }
+
+  const safePath = resolveSafeMediaPath(record.filename);
+  if (!safePath || !fs.existsSync(safePath)) {
+    res.status(500).json({
+      error:
+        'Generated media file could not be read on Vercel serverless storage. Please try generating again.',
+    });
+    return;
+  }
+
+  const stat = fs.statSync(safePath);
+  const acceptsBinaryStream =
+    String(req?.headers?.['x-visionai-inline-stream'] ?? '') === '1';
+
+  if (acceptsBinaryStream && stat.size > 0 && stat.size <= VERCEL_BINARY_STREAM_MAX_BYTES) {
+    const cleanMime = (record.mimeType || 'video/mp4').split(';')[0].trim();
+    const { mediaUrl: _omit, ...meta } = record;
+    const encodedMeta = Buffer.from(
+      JSON.stringify({ ...meta, mimeType: cleanMime }),
+      'utf-8'
+    ).toString('base64url');
+
+    res.status(statusCode);
+    res.setHeader('Content-Type', cleanMime);
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Content-Disposition', `inline; filename="${path.basename(safePath)}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-VisionAI-Creation', encodedMeta);
+    res.setHeader('Access-Control-Expose-Headers', 'X-VisionAI-Creation');
+    fs.createReadStream(safePath).pipe(res);
+    return;
+  }
+
+  const sizeMb = (stat.size / (1024 * 1024)).toFixed(2);
+  res.status(413).json({
+    error: `Generated file (${sizeMb} MB) exceeds Vercel's 4.5 MB serverless response limit, and /tmp files do not persist across Vercel requests. Try a lower resolution (720p) or shorter clip, or deploy on AI Studio Publish / Render / Railway for full HD MP4 delivery.`,
+  });
 }
 
 async function cleanupFiles(paths: Array<string | undefined>): Promise<void> {
@@ -395,11 +493,10 @@ async function dispatchJob(
   await runner();
   const finalJob = getJob(job.id);
   if (finalJob?.status === 'completed' && finalJob.creation) {
-    res.status(200).json({ creation: finalJob.creation });
+    sendCreationResponse(res.req, res, finalJob.creation, finalJob.uid, 200);
     return;
   }
-  const status =
-    finalJob?.isQuotaError ? 429 : 500;
+  const status = finalJob?.isQuotaError ? 429 : 500;
   res.status(status).json({
     error: finalJob?.error || 'Generation failed on serverless runtime.',
     spaceUrl: finalJob?.spaceUrl,
@@ -636,7 +733,7 @@ export async function createApp(): Promise<express.Express> {
       const authUser = (req as AuthenticatedRequest).authUser!;
       const items = await listCreations(authUser.uid);
       res.json({
-        creations: items.map((item) => withSignedMediaUrl(item, authUser.uid)),
+        creations: withSignedMediaUrlForList(items, authUser.uid),
       });
     } catch (err) {
       const parsed = formatGenerationError(err);
@@ -710,7 +807,7 @@ export async function createApp(): Promise<express.Express> {
           };
 
           await addCreation(record);
-          res.status(201).json({ creation: withSignedMediaUrl(record, authUser.uid) });
+          sendCreationResponse(req, res, record, authUser.uid, 201);
         } else {
           const outFilename = createMediaFilename('hf_vid', 'mp4');
           outPath = resolveSafeMediaPath(outFilename);
@@ -737,7 +834,7 @@ export async function createApp(): Promise<express.Express> {
           };
 
           await addCreation(record);
-          res.status(201).json({ creation: withSignedMediaUrl(record, authUser.uid) });
+          sendCreationResponse(req, res, record, authUser.uid, 201);
         }
       } catch (err) {
         if (outPath) {
@@ -801,8 +898,12 @@ export async function createApp(): Promise<express.Express> {
     }
 
     const inputPath = resolveSafeMediaPath(existing.filename);
-    if (!inputPath) {
-      res.status(400).json({ error: 'Invalid source media path.' });
+    if (!inputPath || !fs.existsSync(inputPath)) {
+      res.status(404).json({
+        error: IS_VERCEL
+          ? 'This video file is no longer present in Vercel temporary storage. Please regenerate the video to add a new voiceover.'
+          : 'Invalid or missing source media path.',
+      });
       return;
     }
 
@@ -858,7 +959,7 @@ export async function createApp(): Promise<express.Express> {
       };
 
       await addCreation(newRecord);
-      res.status(201).json({ creation: withSignedMediaUrl(newRecord, authUser.uid) });
+      sendCreationResponse(req, res, newRecord, authUser.uid, 201);
     } catch (err) {
       if (outPath) {
         await fsp.unlink(outPath).catch(() => undefined);

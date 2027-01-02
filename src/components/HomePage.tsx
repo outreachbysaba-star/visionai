@@ -37,12 +37,12 @@ import {
   type FeatureId,
 } from '../types.ts';
 import {
-  buildMediaDownloadUrl,
   resolveAbsoluteUrl,
   triggerVerifiedDownload,
 } from '../lib/api.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { MediaPreviewPlayer } from './MediaPreviewPlayer.tsx';
+import { PlayableImage, PlayableOpenLink, PlayableVideo } from './PlayableMedia.tsx';
 
 interface HomePageProps {
   onLaunchFeature: (
@@ -1003,7 +1003,7 @@ export function HomePage({
                   >
                     <div className="relative aspect-[16/10] w-full overflow-hidden bg-black">
                       {item.mediaKind === 'image' ? (
-                        <img
+                        <PlayableImage
                           src={item.mediaUrl}
                           alt={item.title}
                           referrerPolicy="no-referrer"
@@ -1011,7 +1011,7 @@ export function HomePage({
                         />
                       ) : item.mediaKind === 'video' ? (
                         <>
-                          <video
+                          <PlayableVideo
                             src={item.mediaUrl}
                             muted
                             playsInline
@@ -1059,15 +1059,14 @@ export function HomePage({
                       <Download className="h-3.5 w-3.5" />
                       {downloadingId === item.id ? 'Saving…' : 'Download'}
                     </button>
-                    <a
-                      href={buildMediaDownloadUrl(item.mediaUrl)}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <PlayableOpenLink
+                      mediaUrl={item.mediaUrl}
+                      download={item.filename}
                       className="inline-flex items-center gap-1 text-slate-400 hover:text-white transition-colors"
                     >
                       <ExternalLink className="h-3 w-3" />
                       Open
-                    </a>
+                    </PlayableOpenLink>
                   </div>
                 </article>
               ))}

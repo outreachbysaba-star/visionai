@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { fetchAuthJson, triggerVerifiedDownload } from '../lib/api.ts';
+import { fetchCreationResponse, triggerVerifiedDownload } from '../lib/api.ts';
 import {
   STUDIO_FEATURES,
   containsUrduScript,
@@ -20,6 +20,7 @@ import {
   type FeatureId,
 } from '../types.ts';
 import { MediaPreviewPlayer } from './MediaPreviewPlayer.tsx';
+import { PlayableImage, PlayableVideo } from './PlayableMedia.tsx';
 
 interface CreationsGalleryProps {
   creations: CreationRecord[];
@@ -111,7 +112,7 @@ export function CreationsGallery({
       if (importTitle.trim()) form.append('title', importTitle.trim());
       if (importPrompt.trim()) form.append('prompt', importPrompt.trim());
 
-      const res = await fetchAuthJson<{ creation: CreationRecord }>(
+      const res = await fetchCreationResponse<{ creation: CreationRecord }>(
         '/api/creations/import',
         getFreshToken,
         {
@@ -390,7 +391,7 @@ export function CreationsGallery({
                 <div>
                   <div className="relative bg-black h-48 flex items-center justify-center overflow-hidden">
                     {item.mediaKind === 'video' ? (
-                      <video
+                      <PlayableVideo
                         src={item.mediaUrl}
                         muted
                         playsInline
@@ -398,7 +399,7 @@ export function CreationsGallery({
                         className="h-full w-full object-cover"
                       />
                     ) : item.mediaKind === 'image' ? (
-                      <img
+                      <PlayableImage
                         src={item.mediaUrl}
                         alt={item.title}
                         className="h-full w-full object-cover"

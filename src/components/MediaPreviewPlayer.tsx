@@ -19,10 +19,13 @@ import {
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   buildMediaDownloadUrl,
-  fetchAuthJson,
+  dataUrlToBlob,
+  ensureDownloadFilename,
+  fetchCreationResponse,
   resolveAbsoluteUrl,
   triggerVerifiedDownload,
 } from '../lib/api.ts';
+import { usePlayableMediaUrl } from '../lib/usePlayableMediaUrl.ts';
 import {
   SUPPORTED_LANGUAGES,
   VOICE_STYLE_VERSIONS,
@@ -77,6 +80,10 @@ export function MediaPreviewPlayer({
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const playableUrl = usePlayableMediaUrl(creation.mediaUrl);
+  const isInlineMedia =
+    creation.mediaUrl.startsWith('data:') || creation.mediaUrl.startsWith('blob:');
 
   // One-click Add Voiceover state for videos
   const [showAddVoice, setShowAddVoice] = useState(false);
@@ -95,6 +102,7 @@ export function MediaPreviewPlayer({
     setDownloadError(null);
     setIsPlayingAudio(false);
     setAudioError(null);
+    setVideoError(null);
     setShowAddVoice(false);
     setAddVoiceError(null);
   }, [creation.id, creation.duration, creation.mediaKind]);
@@ -105,7 +113,7 @@ export function MediaPreviewPlayer({
     try {
       const chosen =
         PREVIEW_VOICE_OPTIONS.find((v) => v.id === voiceName) ?? PREVIEW_VOICE_OPTIONS[0];
-      const res = await fetchAuthJson<{ creation: CreationRecord }>(
+      const res = await fetchCreationResponse<{ creation: CreationRecord }>(
         `/api/creations/${encodeURIComponent(creation.id)}/add-voice`,
         getFreshToken,
         {
@@ -203,6 +211,12 @@ export function MediaPreviewPlayer({
   };
 
   const handleCopyLink = async () => {
+    if (isInlineMedia) {
+      setDownloadError(
+        'This file is embedded directly in your browser for instant playback and download. Use "Download" to save it.'
+      );
+      return;
+    }
     const abs = resolveAbsoluteUrl(buildMediaDownloadUrl(creation.mediaUrl));
     try {
       await navigator.clipboard.writeText(abs);
@@ -214,6 +228,25 @@ export function MediaPreviewPlayer({
   };
 
   const handleShare = async () => {
+    if (isInlineMedia && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        const blob = creation.mediaUrl.startsWith('data:')
+          ? dataUrlToBlob(creation.mediaUrl)
+          : await (await fetch(creation.mediaUrl)).blob();
+        const safeName = ensureDownloadFilename(creation.filename, blob.type || creation.mimeType);
+        const file = new File([blob], safeName, { type: blob.type || creation.mimeType });
+        if (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: creation.title, files: [file] });
+          return;
+        }
+      } catch {
+        // User cancelled or file sharing unsupported — fall through cleanly
+      }
+    }
+    if (isInlineMedia) {
+      await handleDownloadMedia();
+      return;
+    }
     const abs = resolveAbsoluteUrl(creation.mediaUrl);
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
@@ -238,14 +271,22 @@ export function MediaPreviewPlayer({
   return (
     <div className="rounded-xl border border-indigo-400/20 bg-[#0A1026] overflow-hidden">
       {creation.mediaKind === 'video' ? (
-        <div className="relative bg-black flex items-center justify-center">
+        <div className="relative bg-black flex flex-col items-center justify-center">
           <video
+            key={playableUrl}
             ref={videoRef}
-            src={creation.mediaUrl}
+            src={playableUrl}
             controls
             playsInline
+            preload="auto"
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+            onError={() =>
+              setVideoError(
+                'Video preview could not decode in this browser. Click "Download MP4" below to save and play it directly.'
+              )
+            }
             onLoadedMetadata={(e) => {
+              setVideoError(null);
               const dur = e.currentTarget.duration;
               if (Number.isFinite(dur) && dur > 0) {
                 setMeasuredDuration(Number(dur.toFixed(2)));
@@ -253,6 +294,12 @@ export function MediaPreviewPlayer({
             }}
             className="w-full max-h-[460px] object-contain"
           />
+
+          {videoError && (
+            <p className="w-full bg-rose-950/70 px-4 py-2 text-center text-xs text-rose-200 border-t border-rose-500/30">
+              {videoError}
+            </p>
+          )}
 
           {showSubtitles && activeCue && (
             <div className="pointer-events-none absolute inset-x-4 bottom-14 flex justify-center">
@@ -270,7 +317,7 @@ export function MediaPreviewPlayer({
       ) : creation.mediaKind === 'image' ? (
         <div className="bg-[#050816] flex items-center justify-center p-4">
           <img
-            src={creation.mediaUrl}
+            src={playableUrl}
             alt={creation.title}
             className="max-h-[480px] w-auto rounded-lg object-contain border border-indigo-400/15"
           />
@@ -312,8 +359,9 @@ export function MediaPreviewPlayer({
           </div>
 
           <audio
+            key={playableUrl}
             ref={audioRef}
-            src={creation.mediaUrl}
+            src={playableUrl}
             preload="auto"
             controls
             onPlay={() => {
@@ -464,10 +512,10 @@ export function MediaPreviewPlayer({
           </button>
 
           <a
-            href={buildMediaDownloadUrl(creation.mediaUrl)}
+            href={isInlineMedia ? playableUrl : buildMediaDownloadUrl(creation.mediaUrl)}
             target="_blank"
             rel="noopener noreferrer"
-            download={creation.filename}
+            download={ensureDownloadFilename(creation.filename, creation.mimeType)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/[0.08] hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             <ExternalLink className="h-3.5 w-3.5" />
